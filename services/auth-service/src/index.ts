@@ -1,26 +1,30 @@
+import "./env.js"; // loads .env before anything else
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { httpLogger, createLogger } from "@nexus/logger";
+import { env } from "./env.js";
+import { connectDb, disconnectDb } from "./db.js";
+import { authRouter } from "./routes/auth.js";
 
 const SERVICE_NAME = "auth-service";
-const PORT = Number(process.env.PORT ?? 4101);
 const log = createLogger(SERVICE_NAME);
 
 export function createApp(): express.Express {
   const app = express();
   app.use(helmet());
   app.use(cors());
-  app.use(express.json({ limit: "1mb" }));
+  app.use(express.json({ limit: "256kb" }));
   app.use(httpLogger(SERVICE_NAME));
 
   app.get("/health/live", (_req, res) => res.json({ status: "ok", service: SERVICE_NAME }));
   app.get("/health/ready", (_req, res) => res.json({ status: "ready", service: SERVICE_NAME }));
-  app.get("/v1/ping", (_req, res) => res.json({ service: SERVICE_NAME, ts: new Date().toISOString() }));
 
-  // TODO(phase): mount domain routers here.
+  app.use("/v1/auth", authRouter);
 
-  app.use((_req, res) => res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Not found" } }));
+  app.use((_req, res) =>
+    res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Not found" } }),
+  );
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     log.error({ err }, "unhandled error");
     res.status(500).json({ success: false, error: { code: "INTERNAL_ERROR", message: "Internal error" } });
@@ -28,7 +32,25 @@ export function createApp(): express.Express {
   return app;
 }
 
-const isMain = process.argv[1] && import.meta.url === new URL("file://" + process.argv[1]).href;
+const isMain =
+  process.argv[1] && import.meta.url === new URL("file://" + process.argv[1]).href;
+
 if (isMain) {
-  createApp().listen(PORT, () => log.info({ port: PORT }, "auth-service listening"));
+  connectDb()
+    .then(() => {
+      const server = createApp().listen(env.port, () =>
+        log.info({ port: env.port }, "auth-service listening"),
+      );
+      const shutdown = async () => {
+        server.close();
+        await disconnectDb();
+        process.exit(0);
+      };
+      process.on("SIGTERM", shutdown);
+      process.on("SIGINT", shutdown);
+    })
+    .catch((err) => {
+      log.error({ err }, "failed to start");
+      process.exit(1);
+    });
 }

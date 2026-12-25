@@ -1,13 +1,37 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { config } from "dotenv";
+for (const p of [resolve(process.cwd(), ".env"), resolve(process.cwd(), "../../.env")]) {
+  if (existsSync(p)) config({ path: p });
+}
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+import jwt from "jsonwebtoken";
 import { randomUUID } from "node:crypto";
 import { httpLogger, createLogger } from "@nexus/logger";
+import { ERROR_CODES } from "@nexus/shared-types";
 
 const SERVICE_NAME = "api-gateway";
 const PORT = Number(process.env.PORT ?? 4000);
+const JWT_SECRET = process.env.JWT_ACCESS_SECRET ?? "dev-access-secret-change-me-32chars";
+const JWT_ISSUER = process.env.JWT_ISSUER ?? "nexus-auth";
+const JWT_AUDIENCE = process.env.JWT_AUDIENCE ?? "nexus-platform";
 const log = createLogger(SERVICE_NAME);
+
+/** Public endpoints that must not require a bearer token (§10 auth surface). */
+const PUBLIC_PATHS = new Set([
+  "/v1/auth/register",
+  "/v1/auth/login",
+  "/v1/auth/refresh",
+  "/v1/auth/forgot-password",
+  "/v1/auth/reset-password",
+]);
+
+function isPublic(path: string): boolean {
+  return PUBLIC_PATHS.has(path) || path.startsWith("/health");
+}
 
 /**
  * Route table: URL prefix → downstream service base URL.
@@ -59,7 +83,26 @@ export function createApp(): express.Express {
   app.get("/health/live", (_req, res) => res.json({ status: "ok", service: SERVICE_NAME }));
   app.get("/health/ready", (_req, res) => res.json({ status: "ready", service: SERVICE_NAME }));
 
-  // ---- Reverse proxy (Phase 2: passthrough; Phase 3: JWT verify + RBAC) ----
+  // ---- JWT guard: verify bearer token on all non-public /v1 routes ----
+  app.use((req, res, next) => {
+    if (!req.path.startsWith("/v1/") || isPublic(req.path)) return next();
+    const header = req.headers.authorization;
+    if (!header?.startsWith("Bearer ")) {
+      return res.status(401).json({ success: false, error: { code: ERROR_CODES.UNAUTHORIZED, message: "Missing bearer token" } });
+    }
+    try {
+      jwt.verify(header.slice(7), JWT_SECRET, {
+        algorithms: ["HS256"],
+        issuer: JWT_ISSUER,
+        audience: JWT_AUDIENCE,
+      });
+      next();
+    } catch {
+      return res.status(401).json({ success: false, error: { code: ERROR_CODES.UNAUTHORIZED, message: "Invalid or expired token" } });
+    }
+  });
+
+  // ---- Reverse proxy (services re-verify JWT + enforce RBAC) ----
   app.use(async (req, res, next) => {
     const route = ROUTES.find((r) => req.path.startsWith(r.prefix));
     if (!route) return next();

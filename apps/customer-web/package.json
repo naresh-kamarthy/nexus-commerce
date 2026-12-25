@@ -12,11 +12,21 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@hookform/resolvers": "^7.0.29",
+    "@mui/icons-material": "^9.6.0",
+    "@mui/material": "^9.6.0",
     "@nexus/shared-types": "workspace:*",
+    "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.62.8",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^7.1.1"
+    "react-hook-form": "^7.94.0",
+    "react-router-dom": "^7.1.1",
+    "tailwindcss": "^4.3.5",
+    "zod": "^3.23.8",
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@types/react": "^19.0.2",
