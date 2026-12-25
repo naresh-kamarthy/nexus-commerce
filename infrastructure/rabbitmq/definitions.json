@@ -1,0 +1,14 @@
+{
+  "rabbit_version": "3.13.0",
+  "exchanges": [
+    { "name": "nexus.events", "vhost": "/", "type": "topic", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "nexus.commands", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "nexus.notifications", "vhost": "/", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "nexus.dlx", "vhost": "/", "type": "topic", "durable": true, "auto_delete": false, "internal": false, "arguments": {} }
+  ],
+  "queues": [],
+  "bindings": [],
+  "policies": [],
+  "parameters": [],
+  "vhosts": [{ "name": "/" }]
+}

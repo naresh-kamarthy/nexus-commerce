@@ -1,0 +1,33 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: nexus-services
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - api-gateway:4000
+          - auth-service:4101
+          - user-service:4102
+          - seller-service:4103
+          - product-service:4104
+          - cart-service:4105
+          - inventory-service:4106
+          - order-service:4107
+          - payment-service:4108
+          - shipping-service:4109
+          - notification-service:4110
+          - search-service:4111
+          - recommendation-service:4112
+          - analytics-service:4113
+          - ai-assistant-service:4114
+
+  - job_name: rabbitmq
+    metrics_path: /metrics
+    static_configs:
+      - targets: [rabbitmq:15692]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: [localhost:9090]

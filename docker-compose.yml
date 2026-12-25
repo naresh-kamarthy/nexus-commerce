@@ -1,0 +1,318 @@
+name: nexus-commerce
+
+# Profiles:
+#   infra    → mongo(rs0), redis, rabbitmq(+mgmt), prometheus, grafana
+#   services → all 15 backend services (images built from infrastructure/docker)
+#   apps     → 3 frontend apps (nginx static builds)
+#   all      → infra + services + apps
+#
+#   docker compose --profile infra up -d        # recommended local dev
+#   pnpm dev                                    # run services/apps on host (tsx/vite)
+
+x-infra-env: &infra-env
+  NODE_ENV: development
+  MONGO_URI: mongodb://mongo:27017/nexus?replicaSet=rs0&directConnection=true
+  REDIS_URL: redis://redis:6379
+  RABBITMQ_URL: amqp://nexus:nexus_admin_pass@rabbitmq:5672
+
+x-service-common: &service-common
+  restart: unless-stopped
+  env_file: .env
+  environment: *infra-env
+  depends_on:
+    mongo-init:
+      condition: service_completed_successfully
+    redis:
+      condition: service_started
+    rabbitmq:
+      condition: service_healthy
+  networks: [nexus]
+
+services:
+  # ---------------- Infra ----------------
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports: ["27017:27017"]
+    volumes: [mongo-data:/data/db]
+    networks: [nexus]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mongo-init:
+    image: mongo:7
+    depends_on:
+      mongo:
+        condition: service_healthy
+    entrypoint: >
+      mongosh --host mongo:27017 --quiet --eval
+      "try { rs.status().ok } catch(e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}) };"
+    networks: [nexus]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports: ["6379:6379"]
+    volumes: [redis-data:/data]
+    networks: [nexus]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+      - "15692:15692" # prometheus exporter
+    environment:
+      RABBITMQ_DEFAULT_USER: nexus
+      RABBITMQ_DEFAULT_PASS: nexus_admin_pass
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./infrastructure/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./infrastructure/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    networks: [nexus]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    profiles: ["infra", "all"]
+    ports: ["9090:9090"]
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks: [nexus]
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    profiles: ["infra", "all"]
+    ports: ["3001:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks: [nexus]
+    depends_on: [prometheus]
+
+  # ---------------- Backend services ----------------
+  api-gateway:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args: { SERVICE: "@nexus/api-gateway" }
+    ports: ["4000:4000"]
+    environment:
+      <<: *infra-env
+      PORT: "4000"
+      AUTH_SERVICE_URL: http://auth-service:4101
+      USER_SERVICE_URL: http://user-service:4102
+      SELLER_SERVICE_URL: http://seller-service:4103
+      PRODUCT_SERVICE_URL: http://product-service:4104
+      CART_SERVICE_URL: http://cart-service:4105
+      INVENTORY_SERVICE_URL: http://inventory-service:4106
+      ORDER_SERVICE_URL: http://order-service:4107
+      PAYMENT_SERVICE_URL: http://payment-service:4108
+      SHIPPING_SERVICE_URL: http://shipping-service:4109
+      NOTIFICATION_SERVICE_URL: http://notification-service:4110
+      SEARCH_SERVICE_URL: http://search-service:4111
+      RECOMMENDATION_SERVICE_URL: http://recommendation-service:4112
+      ANALYTICS_SERVICE_URL: http://analytics-service:4113
+      AI_ASSISTANT_SERVICE_URL: http://ai-assistant-service:4114
+
+  auth-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/auth-service" } }
+    ports: ["4101:4101"]
+    environment:
+      <<: *infra-env
+      PORT: "4101"
+      SERVICE_NAME: auth-service
+
+  user-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/user-service" } }
+    ports: ["4102:4102"]
+    environment:
+      <<: *infra-env
+      PORT: "4102"
+      SERVICE_NAME: user-service
+
+  seller-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/seller-service" } }
+    ports: ["4103:4103"]
+    environment:
+      <<: *infra-env
+      PORT: "4103"
+      SERVICE_NAME: seller-service
+
+  product-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/product-service" } }
+    ports: ["4104:4104"]
+    environment:
+      <<: *infra-env
+      PORT: "4104"
+      SERVICE_NAME: product-service
+
+  cart-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/cart-service" } }
+    ports: ["4105:4105"]
+    environment:
+      <<: *infra-env
+      PORT: "4105"
+      SERVICE_NAME: cart-service
+
+  inventory-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/inventory-service" } }
+    ports: ["4106:4106"]
+    environment:
+      <<: *infra-env
+      PORT: "4106"
+      SERVICE_NAME: inventory-service
+
+  order-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/order-service" } }
+    ports: ["4107:4107"]
+    environment:
+      <<: *infra-env
+      PORT: "4107"
+      SERVICE_NAME: order-service
+
+  payment-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/payment-service" } }
+    ports: ["4108:4108"]
+    environment:
+      <<: *infra-env
+      PORT: "4108"
+      SERVICE_NAME: payment-service
+
+  shipping-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/shipping-service" } }
+    ports: ["4109:4109"]
+    environment:
+      <<: *infra-env
+      PORT: "4109"
+      SERVICE_NAME: shipping-service
+
+  notification-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/notification-service" } }
+    ports: ["4110:4110"]
+    environment:
+      <<: *infra-env
+      PORT: "4110"
+      SERVICE_NAME: notification-service
+
+  search-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/search-service" } }
+    ports: ["4111:4111"]
+    environment:
+      <<: *infra-env
+      PORT: "4111"
+      SERVICE_NAME: search-service
+
+  recommendation-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/recommendation-service" } }
+    ports: ["4112:4112"]
+    environment:
+      <<: *infra-env
+      PORT: "4112"
+      SERVICE_NAME: recommendation-service
+
+  analytics-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/analytics-service" } }
+    ports: ["4113:4113"]
+    environment:
+      <<: *infra-env
+      PORT: "4113"
+      SERVICE_NAME: analytics-service
+
+  ai-assistant-service:
+    <<: *service-common
+    profiles: ["services", "all"]
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile.service, args: { SERVICE: "@nexus/ai-assistant-service" } }
+    ports: ["4114:4114"]
+    environment:
+      <<: *infra-env
+      PORT: "4114"
+      SERVICE_NAME: ai-assistant-service
+
+  # ---------------- Frontend apps ----------------
+  customer-web:
+    profiles: ["apps", "all"]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.app
+      args: { APP: "customer-web" }
+    ports: ["5173:80"]
+    networks: [nexus]
+
+  seller-dashboard:
+    profiles: ["apps", "all"]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.app
+      args: { APP: "seller-dashboard" }
+    ports: ["5174:80"]
+    networks: [nexus]
+
+  admin-dashboard:
+    profiles: ["apps", "all"]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.app
+      args: { APP: "admin-dashboard" }
+    ports: ["5175:80"]
+    networks: [nexus]
+
+networks:
+  nexus:
+    driver: bridge
+
+volumes:
+  mongo-data:
+  redis-data:
+  rabbitmq-data:
+  prometheus-data:
+  grafana-data:
