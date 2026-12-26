@@ -1,8 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { verifyAccessToken } from "../lib/jwt.js";
 import { UserCredentialModel } from "../models/userCredential.js";
-import { ERROR_CODES } from "@nexus/shared-types";
-import type { AccessTokenClaims } from "@nexus/shared-types";
+import { ERROR_CODES, hasAnyRole, hasPermission, type AccessTokenClaims } from "@nexus/shared-types";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -35,9 +34,17 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
 export function requireRole(...roles: string[]) {
   return (req: Request, res: Response, next: NextFunction) => {
-    const userRoles = req.auth?.roles ?? [];
-    if (!roles.some((r) => userRoles.includes(r as never))) {
+    if (!hasAnyRole(req.auth, roles)) {
       return res.status(403).json({ success: false, error: { code: ERROR_CODES.FORBIDDEN, message: "Insufficient role" } });
+    }
+    next();
+  };
+}
+
+export function requirePermission(...permissions: string[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!permissions.some((permission) => hasPermission(req.auth, permission))) {
+      return res.status(403).json({ success: false, error: { code: ERROR_CODES.FORBIDDEN, message: "Insufficient permission" } });
     }
     next();
   };

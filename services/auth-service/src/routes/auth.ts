@@ -3,13 +3,14 @@ import { z } from "zod";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { envelope, EVENTS_EXCHANGE, type EventPayload } from "@nexus/event-contracts";
-import { ROLES, ERROR_CODES, type Role } from "@nexus/shared-types";
+import { ERROR_CODES, type Role } from "@nexus/shared-types";
 import { email, password } from "@nexus/validation";
 import { UserCredentialModel } from "../models/userCredential.js";
 import { RefreshTokenModel, generateRefreshToken, hashToken } from "../models/refreshToken.js";
 import { OutboxModel } from "../models/outbox.js";
 import { PasswordResetModel } from "../models/passwordReset.js";
 import { hashPassword, verifyPassword } from "../lib/password.js";
+import { clearFailedLogins, isLoginLocked, registerFailedLogin } from "../lib/lockout.js";
 import { signAccessToken, verifyAccessToken } from "../lib/jwt.js";
 import { callUserService } from "../lib/serviceClient.js";
 import { requireAuth } from "../middleware/requireAuth.js";
@@ -20,16 +21,45 @@ export const authRouter: RouterType = Router();
 const registerSchema = z.object({
   email,
   password,
-  role: z.enum(ROLES).default("CUSTOMER"),
+  // Privileged roles (ADMIN, WAREHOUSE_MANAGER) are provisioned internally only.
+  role: z.enum(["CUSTOMER", "SELLER"]).default("CUSTOMER"),
   displayName: z.string().min(1).max(120).optional(),
 });
 const loginSchema = z.object({ email, password });
-const refreshSchema = z.object({ refreshToken: z.string().min(20) });
+const refreshSchema = z.object({ refreshToken: z.string().min(20).optional() });
 const forgotSchema = z.object({ email });
 const resetSchema = z.object({ token: z.string().min(20), password });
 
 function apiError(res: import("express").Response, status: number, code: string, message: string) {
   return res.status(status).json({ success: false, error: { code, message } });
+}
+
+// ---------- Refresh token transport: httpOnly cookie (XSS-safe) ----------
+// The cookie is scoped to /v1/auth/* so it is only ever sent to auth endpoints.
+// The raw refresh token is never exposed to client-side JavaScript.
+const REFRESH_COOKIE = "nexus_rt";
+
+function refreshCookieAttributes(): string {
+  const secure = env.nodeEnv === "production" ? "; Secure" : "";
+  return `HttpOnly; Path=/v1/auth; SameSite=Lax; Max-Age=${env.refreshTtlDays * 86_400}${secure}`;
+}
+
+function setRefreshCookie(res: import("express").Response, token: string) {
+  res.append("Set-Cookie", `${REFRESH_COOKIE}=${token}; ${refreshCookieAttributes()}`);
+}
+
+function clearRefreshCookie(res: import("express").Response) {
+  res.append("Set-Cookie", `${REFRESH_COOKIE}=; Path=/v1/auth; HttpOnly; SameSite=Lax; Max-Age=0`);
+}
+
+function readCookie(req: import("express").Request, name: string): string | undefined {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return decodeURIComponent(rest.join("="));
+  }
+  return undefined;
 }
 
 interface TokenMeta {
@@ -117,6 +147,7 @@ authRouter.post("/register", async (req, res) => {
   }
 
   const pair = await issueTokenPair(user!, { userAgent: req.headers["user-agent"], ip: req.ip });
+  setRefreshCookie(res, pair.refreshToken);
   return res.status(201).json({
     success: true,
     data: {
@@ -135,11 +166,27 @@ authRouter.post("/login", async (req, res) => {
 
   const user = await UserCredentialModel.findOne({ email: mail });
   // Uniform error — don't reveal whether the email exists
-  if (!user || user.status !== "ACTIVE" || !(await verifyPassword(user.passwordHash, pwd))) {
+  if (!user || user.status !== "ACTIVE") {
+    return apiError(res, 401, ERROR_CODES.UNAUTHORIZED, "Invalid email or password");
+  }
+  if (isLoginLocked(user)) {
+    return apiError(res, 423, ERROR_CODES.ACCOUNT_LOCKED, "Account temporarily locked. Try again later.");
+  }
+  if (!(await verifyPassword(user.passwordHash, pwd))) {
+    const failure = registerFailedLogin(user, {
+      maxFailedAttempts: env.loginMaxFailedAttempts,
+      lockoutMinutes: env.loginLockoutMinutes,
+    });
+    await UserCredentialModel.updateOne(
+      { _id: user._id },
+      { $set: { failedLoginAttempts: failure.failedLoginAttempts, lockedUntil: failure.lockedUntil } },
+    );
     return apiError(res, 401, ERROR_CODES.UNAUTHORIZED, "Invalid email or password");
   }
 
+  await UserCredentialModel.updateOne({ _id: user._id }, { $set: clearFailedLogins() });
   const pair = await issueTokenPair(user, { userAgent: req.headers["user-agent"], ip: req.ip });
+  setRefreshCookie(res, pair.refreshToken);
   return res.json({
     success: true,
     data: {
@@ -152,10 +199,12 @@ authRouter.post("/login", async (req, res) => {
 
 // ---------- POST /v1/auth/refresh ----------
 authRouter.post("/refresh", async (req, res) => {
-  const parsed = refreshSchema.safeParse(req.body);
-  if (!parsed.success) return apiError(res, 400, ERROR_CODES.VALIDATION, "refreshToken required");
+  const parsed = refreshSchema.safeParse(req.body ?? {});
+  // Token may arrive in the body (non-browser clients) or the httpOnly cookie (SPAs).
+  const refreshToken = parsed.success ? (parsed.data.refreshToken ?? readCookie(req, REFRESH_COOKIE)) : readCookie(req, REFRESH_COOKIE);
+  if (!refreshToken) return apiError(res, 400, ERROR_CODES.VALIDATION, "refreshToken required");
 
-  const tokenHash = hashToken(parsed.data.refreshToken);
+  const tokenHash = hashToken(refreshToken);
   const stored = await RefreshTokenModel.findOne({ tokenHash });
   if (!stored || stored.expiresAt < new Date()) {
     return apiError(res, 401, ERROR_CODES.UNAUTHORIZED, "Invalid or expired refresh token");
@@ -194,17 +243,21 @@ authRouter.post("/refresh", async (req, res) => {
     roles: [user.role],
     tokenVersion: user.tokenVersion,
   });
+  setRefreshCookie(res, token);
   return res.json({ success: true, data: { accessToken, refreshToken: token } });
 });
 
 // ---------- POST /v1/auth/logout ----------
 authRouter.post("/logout", async (req, res) => {
-  const parsed = refreshSchema.safeParse(req.body);
-  if (!parsed.success) return apiError(res, 400, ERROR_CODES.VALIDATION, "refreshToken required");
-  await RefreshTokenModel.updateOne(
-    { tokenHash: hashToken(parsed.data.refreshToken), revokedAt: null },
-    { $set: { revokedAt: new Date() } },
-  );
+  const parsed = refreshSchema.safeParse(req.body ?? {});
+  const refreshToken = parsed.success ? (parsed.data.refreshToken ?? readCookie(req, REFRESH_COOKIE)) : readCookie(req, REFRESH_COOKIE);
+  if (refreshToken) {
+    await RefreshTokenModel.updateOne(
+      { tokenHash: hashToken(refreshToken), revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
+  }
+  clearRefreshCookie(res);
   return res.json({ success: true, data: { revoked: true } });
 });
 
@@ -224,6 +277,7 @@ authRouter.post("/forgot-password", async (req, res) => {
   if (!parsed.success) return apiError(res, 400, ERROR_CODES.VALIDATION, "email required");
   // Always 200 — never reveal account existence
   const user = await UserCredentialModel.findOne({ email: parsed.data.email });
+  let devResetToken: string | undefined;
   if (user) {
     const token = randomBytes(32).toString("base64url");
     await PasswordResetModel.create({
@@ -231,9 +285,17 @@ authRouter.post("/forgot-password", async (req, res) => {
       tokenHash: createHash("sha256").update(token).digest("hex"),
       expiresAt: new Date(Date.now() + 60 * 60_000),
     });
-    // Delivery via notification-service lands in Phase 7; nothing sensitive is logged.
+    // Delivery via notification-service lands in Phase 7. In local dev we return
+    // the raw token so the reset flow is testable before email exists.
+    if (env.nodeEnv !== "production") devResetToken = token;
   }
-  return res.json({ success: true, data: { message: "If the account exists, a reset link was sent." } });
+  return res.json({
+    success: true,
+    data: {
+      message: "If the account exists, a reset link was sent.",
+      ...(devResetToken ? { devResetToken } : {}),
+    },
+  });
 });
 
 // ---------- POST /v1/auth/reset-password ----------

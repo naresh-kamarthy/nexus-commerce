@@ -8,6 +8,8 @@ const userCredentialSchema = new Schema(
     role: { type: String, enum: ROLES, required: true, default: "CUSTOMER" },
     status: { type: String, enum: ["ACTIVE", "SUSPENDED", "DELETED"], default: "ACTIVE" },
     tokenVersion: { type: Number, default: 0 }, // bumped on password change → invalidates access tokens
+    failedLoginAttempts: { type: Number, default: 0 },
+    lockedUntil: { type: Date },
   },
   { timestamps: true, collection: "users" },
 );

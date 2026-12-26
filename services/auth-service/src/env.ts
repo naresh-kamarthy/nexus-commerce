@@ -7,15 +7,24 @@ for (const p of [resolve(process.cwd(), ".env"), resolve(process.cwd(), "../../.
   if (existsSync(p)) config({ path: p });
 }
 
+function serviceMongoUri(dbName: string): string {
+  const base = process.env.MONGO_URI ?? "mongodb://localhost:27017";
+  const uri = base.split("?")[0] ?? base;
+  const qs = base.includes("replicaSet=") ? "?replicaSet=rs0" : "";
+  return `${uri.replace(/\/[^/]+$/, "")}/${dbName}${qs}`;
+}
+
 export const env = {
   port: Number(process.env.PORT ?? 4101),
-  mongoUri: process.env.MONGO_URI ?? "mongodb://localhost:27017/auth_db?replicaSet=rs0",
+  mongoUri: serviceMongoUri("auth_db"),
   jwtAccessSecret: process.env.JWT_ACCESS_SECRET ?? "dev-access-secret-change-me-32chars",
   jwtRefreshSecret: process.env.JWT_REFRESH_SECRET ?? "dev-refresh-secret-change-me-32chars",
   jwtIssuer: process.env.JWT_ISSUER ?? "nexus-auth",
   jwtAudience: process.env.JWT_AUDIENCE ?? "nexus-platform",
   accessTtl: process.env.JWT_ACCESS_TTL ?? "15m",
   refreshTtlDays: Number(process.env.JWT_REFRESH_TTL_DAYS ?? 30),
+  loginMaxFailedAttempts: Number(process.env.LOGIN_MAX_FAILED_ATTEMPTS ?? 5),
+  loginLockoutMinutes: Number(process.env.LOGIN_LOCKOUT_MINUTES ?? 15),
   userServiceUrl: process.env.USER_SERVICE_URL ?? "http://localhost:4102",
   internalSecret: process.env.INTERNAL_SERVICE_SECRET ?? "dev-internal-secret",
   nodeEnv: process.env.NODE_ENV ?? "development",

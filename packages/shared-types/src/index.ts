@@ -31,6 +31,141 @@ export interface AccessTokenClaims {
   exp: number;
 }
 
+// ---------- RBAC permission matrix & ownership helpers (§10.2) ----------
+export const PERMISSIONS = [
+  "catalog.read",
+  "wishlist.write.own",
+  "cart.write.own",
+  "orders.read.own",
+  "orders.cancel.own",
+  "orders.read.store",
+  "orders.read.warehouse",
+  "payments.read.own",
+  "shipments.read.own",
+  "notifications.read.own",
+  "users.profile.read.own",
+  "users.profile.write.own",
+  "users.addresses.write.own",
+  "products.write",
+  "products.moderate",
+  "sellers.read.own",
+  "sellers.write.own",
+  "sellers.approve",
+  "inventory.read",
+  "inventory.adjust",
+  "warehouses.manage.assigned",
+  "commissions.read.own",
+  "commissions.config",
+  "analytics.read",
+  "ops.dlq.retry",
+] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+const ALL_PERMISSIONS: readonly Permission[] = PERMISSIONS;
+
+export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
+  CUSTOMER: [
+    "catalog.read",
+    "wishlist.write.own",
+    "cart.write.own",
+    "orders.read.own",
+    "orders.cancel.own",
+    "payments.read.own",
+    "shipments.read.own",
+    "notifications.read.own",
+    "users.profile.read.own",
+    "users.profile.write.own",
+    "users.addresses.write.own",
+  ],
+  SELLER: [
+    "catalog.read",
+    "sellers.read.own",
+    "sellers.write.own",
+    "products.write",
+    "orders.read.store",
+    "commissions.read.own",
+    "notifications.read.own",
+    "users.profile.read.own",
+    "users.profile.write.own",
+    "users.addresses.write.own",
+  ],
+  WAREHOUSE_MANAGER: [
+    "catalog.read",
+    "inventory.read",
+    "inventory.adjust",
+    "warehouses.manage.assigned",
+    "orders.read.warehouse",
+    "notifications.read.own",
+    "users.profile.read.own",
+    "users.profile.write.own",
+    "users.addresses.write.own",
+  ],
+  ADMIN: ALL_PERMISSIONS,
+};
+
+type RoleBearer = { roles?: readonly string[] } | undefined;
+type PermissionBearer = { roles?: readonly string[]; adminPermissions?: readonly string[] } | undefined;
+type ScopedBearer = {
+  roles?: readonly string[];
+  sellerIds?: readonly string[];
+  warehouseIds?: readonly string[];
+} | undefined;
+
+export function hasAnyRole(claims: RoleBearer, roles: readonly string[]): boolean {
+  const userRoles = claims?.roles ?? [];
+  return roles.some((role) => userRoles.includes(role));
+}
+
+export function hasPermission(claims: PermissionBearer, permission: string): boolean {
+  if (!claims) return false;
+  if (claims.adminPermissions?.includes(permission as AdminPermission)) return true;
+  return (claims.roles ?? []).some((role) =>
+    (ROLE_PERMISSIONS[role as Role] ?? []).includes(permission as Permission),
+  );
+}
+
+export function hasAdminPermission(claims: PermissionBearer, permission: AdminPermission): boolean {
+  return claims?.adminPermissions?.includes(permission) ?? false;
+}
+
+export function isOwner(claims: { sub?: string } | undefined, ownerId: string): boolean {
+  return claims?.sub === ownerId;
+}
+
+export function hasScopedId(
+  claims: ScopedBearer,
+  scope: "sellerIds" | "warehouseIds",
+  id: string,
+): boolean {
+  return claims?.[scope]?.includes(id) ?? false;
+}
+
+export function canAccessSeller(claims: ScopedBearer, sellerId: string): boolean {
+  return hasAnyRole(claims, ["ADMIN"]) || hasScopedId(claims, "sellerIds", sellerId);
+}
+
+export function canAccessWarehouse(claims: ScopedBearer, warehouseId: string): boolean {
+  return (
+    hasAnyRole(claims, ["ADMIN"]) ||
+    (hasAnyRole(claims, ["WAREHOUSE_MANAGER"]) && hasScopedId(claims, "warehouseIds", warehouseId))
+  );
+}
+
+// ---------- CORS helpers (§10.3) ----------
+export function parseCorsOrigins(raw: string | undefined, defaults: readonly string[] = []): string[] {
+  const value = raw?.trim();
+  if (!value) return [...defaults];
+  return value
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+}
+
+export function isCorsOriginAllowed(origin: string | undefined, allowedOrigins: readonly string[]): boolean {
+  if (!origin) return true; // server-to-server / non-browser clients send no Origin
+  return allowedOrigins.includes("*") || allowedOrigins.includes(origin);
+}
+
 // ---------- API envelope ----------
 export interface ApiSuccess<T> {
   success: true;
@@ -125,6 +260,7 @@ export const ERROR_CODES = {
   VALIDATION: "VALIDATION_ERROR",
   UNAUTHORIZED: "UNAUTHORIZED",
   FORBIDDEN: "FORBIDDEN",
+  ACCOUNT_LOCKED: "ACCOUNT_LOCKED",
   NOT_FOUND: "NOT_FOUND",
   CONFLICT: "CONFLICT",
   IDEMPOTENCY_REPLAY: "IDEMPOTENCY_REPLAY",

@@ -1,5 +1,5 @@
-// E2E auth smoke: register -> login -> refresh -> rotate -> reuse-detect -> me -> logout
-const BASE = process.env.BASE_URL ?? "http://localhost:4100";
+// E2E auth smoke: register -> login -> refresh -> rotate -> reuse-detect -> lockout -> me -> logout
+const BASE = process.env.BASE_URL ?? "http://localhost:4000";
 const EMAIL = `smoke-${Date.now()}@test.dev`;
 const PASSWORD = "SmokeTest123!";
 
@@ -71,6 +71,36 @@ check("GET /me", me.status === 200 && me.json?.data?.email === EMAIL, `status=${
 // 8. /me without token -> 401
 const meAnon = await call("/v1/auth/me");
 check("GET /me unauthenticated rejected", meAnon.status === 401, `status=${meAnon.status}`);
+
+// 8b. credential lockout: exhaust failed attempts, then verify lockout blocks login
+const LOCK_EMAIL = `lock-${Date.now()}@test.dev`;
+const lockReg = await call("/v1/auth/register", {
+  method: "POST",
+  body: { email: LOCK_EMAIL, password: PASSWORD, role: "CUSTOMER", displayName: "Lock Test" },
+});
+check("register lockout user", lockReg.status === 201, `status=${lockReg.status}`);
+// Exhaust failed attempts until the service locks the account (threshold is env-configured).
+let lockedBad;
+for (let i = 0; i < 10; i += 1) {
+  const res = await call("/v1/auth/login", {
+    method: "POST",
+    body: { email: LOCK_EMAIL, password: "wrong-password" },
+  });
+  if (res.status === 423) {
+    lockedBad = res;
+    break;
+  }
+}
+check(
+  "account locked after threshold",
+  lockedBad?.status === 423 && lockedBad.json?.error?.code === "ACCOUNT_LOCKED",
+  `status=${lockedBad?.status} code=${lockedBad?.json?.error?.code}`,
+);
+const lockedGood = await call("/v1/auth/login", {
+  method: "POST",
+  body: { email: LOCK_EMAIL, password: PASSWORD },
+});
+check("correct password blocked while locked", lockedGood.status === 423, `status=${lockedGood.status}`);
 
 // 9. logout
 const out = await call("/v1/auth/logout", { method: "POST", body: { refreshToken: regRefresh }, token: regAccess });

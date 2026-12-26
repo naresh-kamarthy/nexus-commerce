@@ -64,4 +64,7 @@ code in completed features · docs updated with code.
 
 ## Status
 
-Phase 2 — monorepo & dev environment (in progress). See `docs/architecture/13-roadmap-and-acceptance-criteria.md`.
+Week 2 — authentication, RBAC & frontend foundation implemented (auth lockout,
+refresh rotation, permission matrix, gateway edge controls, customer-web auth shell,
+unit/route/gateway tests, Playwright login smoke). Week 3 catalog/seller/cart work is
+in progress. See `docs/architecture/13-roadmap-and-acceptance-criteria.md`.

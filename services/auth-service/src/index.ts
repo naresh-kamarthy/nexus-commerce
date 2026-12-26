@@ -3,17 +3,28 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { httpLogger, createLogger } from "@nexus/logger";
+import { isCorsOriginAllowed, parseCorsOrigins } from "@nexus/shared-types";
 import { env } from "./env.js";
 import { connectDb, disconnectDb } from "./db.js";
 import { authRouter } from "./routes/auth.js";
 
 const SERVICE_NAME = "auth-service";
 const log = createLogger(SERVICE_NAME);
+const CORS_ORIGINS = parseCorsOrigins(process.env.CORS_ORIGINS, [
+  "http://localhost:5173",
+  "http://localhost:5174",
+  "http://localhost:5175",
+]);
 
 export function createApp(): express.Express {
   const app = express();
   app.use(helmet());
-  app.use(cors());
+  app.use(
+    cors({
+      origin: (origin, callback) => callback(null, isCorsOriginAllowed(origin, CORS_ORIGINS)),
+      credentials: true,
+    }),
+  );
   app.use(express.json({ limit: "256kb" }));
   app.use(httpLogger(SERVICE_NAME));
 
